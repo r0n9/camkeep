@@ -253,6 +253,8 @@ func TestRelayAndSnoopWSRegistersHLSSession(t *testing.T) {
 
 func TestBuildUpstreamWSRequestStripsSensitiveAndExtensionHeaders(t *testing.T) {
 	src := httptest.NewRequest(http.MethodGet, "/api/ws?src=cam-ws-e2e", nil)
+	src.Host = "192.168.2.4:9110"
+	src.Header.Set("Origin", "http://192.168.2.4:9110")
 	src.Header.Set("Upgrade", "websocket")
 	src.Header.Set("Connection", "Upgrade")
 	src.Header.Set("Sec-WebSocket-Extensions", "permessage-deflate")
@@ -262,8 +264,11 @@ func TestBuildUpstreamWSRequestStripsSensitiveAndExtensionHeaders(t *testing.T) 
 	src.Header.Set("X-Trim-Isadmin", "true")
 
 	req := buildUpstreamWSRequest(src, "127.0.0.1:1984")
-	if req.URL.Path != "/api/ws" || req.Host != "127.0.0.1:1984" {
-		t.Fatalf("unexpected target: host=%q path=%q", req.Host, req.URL.Path)
+	if req.URL.Path != "/api/ws" || req.Host != "192.168.2.4:9110" {
+		t.Fatalf("expected Host preserved for go2rtc CheckOrigin, got host=%q path=%q", req.Host, req.URL.Path)
+	}
+	if req.Header.Get("Origin") != "http://192.168.2.4:9110" {
+		t.Fatalf("expected Origin preserved, got %q", req.Header.Get("Origin"))
 	}
 	for _, h := range []string{"Sec-WebSocket-Extensions", "Cookie", "X-Trim-Username", "X-Trim-Userid", "X-Trim-Isadmin"} {
 		if got := req.Header.Get(h); got != "" {
@@ -317,6 +322,11 @@ func TestRelayHijackedWSRegistersHLSBeforeClientReceivesFrame(t *testing.T) {
 	}
 	if gotResp.Header.Get("Content-Length") != "" {
 		t.Fatalf("expected no Content-Length on 101 response, got %q", gotResp.Header.Get("Content-Length"))
+	}
+	for _, connVal := range gotResp.Header.Values("Connection") {
+		if strings.Contains(strings.ToLower(connVal), "close") {
+			t.Fatalf("expected no Connection: close on 101 response, got %v", gotResp.Header.Values("Connection"))
+		}
 	}
 
 	hdr := make([]byte, 2)

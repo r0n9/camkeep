@@ -559,7 +559,13 @@ func buildUpstreamWSRequest(src *http.Request, targetHost string) *http.Request 
 	req.URL.Host = ""
 	req.URL.Path = "/api/ws"
 	req.RequestURI = ""
-	req.Host = targetHost
+	// 保留原始 Host（与 ReverseProxy 行为一致），否则 go2rtc 的 gorilla/websocket CheckOrigin
+	// 会因 Origin(外部域名/IP:9110) 与 Host(127.0.0.1:1984) 不一致返回 403 Forbidden。
+	if strings.TrimSpace(src.Host) != "" {
+		req.Host = src.Host
+	} else {
+		req.Host = targetHost
+	}
 	// 移除压缩扩展，保证服务端发回的 HLS 会话消息以未压缩文本帧到达，便于登记 id -> camID。
 	req.Header.Del("Sec-WebSocket-Extensions")
 	req.Header.Del("Cookie")
@@ -584,18 +590,22 @@ func (p *go2rtcLiveProxy) relayHijackedWS(
 		return
 	}
 
-	// 写入 101 握手响应头，不关闭 Body，后续直接按帧透传。
-	respHeader := &http.Response{
-		Status:        resp.Status,
-		StatusCode:    resp.StatusCode,
-		Proto:         resp.Proto,
-		ProtoMajor:    resp.ProtoMajor,
-		ProtoMinor:    resp.ProtoMinor,
-		Header:        resp.Header.Clone(),
-		ContentLength: -1,
+	// 直接拼写 101 握手响应头，避免 http.Response.Write 自动注入 "Connection: close" 破坏 Upgrade 语义。
+	var hdr bytes.Buffer
+	hdr.WriteString("HTTP/1.1 101 Switching Protocols\r\n")
+	for k, vals := range resp.Header {
+		if strings.EqualFold(k, "Content-Length") {
+			continue
+		}
+		for _, v := range vals {
+			hdr.WriteString(k)
+			hdr.WriteString(": ")
+			hdr.WriteString(v)
+			hdr.WriteString("\r\n")
+		}
 	}
-	respHeader.Header.Del("Content-Length")
-	if err := respHeader.Write(clientConn); err != nil {
+	hdr.WriteString("\r\n")
+	if _, err := clientConn.Write(hdr.Bytes()); err != nil {
 		return
 	}
 
