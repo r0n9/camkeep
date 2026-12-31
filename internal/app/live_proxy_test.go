@@ -375,8 +375,8 @@ func TestHandleStreamHTMLInjectsMediaParam(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `video.media = "video";`) {
 		t.Fatalf("expected injected video.media, got %s", w.Body.String())
 	}
-	if !strings.Contains(w.Body.String(), `webkit-playsinline`) || !strings.Contains(w.Body.String(), `v.muted=true`) {
-		t.Fatalf("expected inline muted bootstrap script injected, got %s", w.Body.String())
+	if !strings.Contains(w.Body.String(), `webkit-playsinline`) || !strings.Contains(w.Body.String(), `v.muted=true`) || !strings.Contains(w.Body.String(), `autoplayBlocked`) {
+		t.Fatalf("expected inline muted + play hook bootstrap script injected, got %s", w.Body.String())
 	}
 	if strings.Contains(gotQuery, "media=") {
 		t.Fatalf("expected media query stripped before upstream, got %q", gotQuery)

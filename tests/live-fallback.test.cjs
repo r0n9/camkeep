@@ -399,3 +399,38 @@ test('stream.html iframe with readyState >= 1 and paused=true shows tap-to-play 
     assert.ok(statusEl.innerHTML.includes('点击播放'));
     assert.ok(statusEl.innerHTML.includes('MJPEG'));
 });
+
+test('stream.html iframe with autoplayBlocked=1 switches immediately even when readyState=0 and mode=loading', () => {
+    const h = createHarness({
+        ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
+        basePath: '/app/camkeep',
+        inIframe: true,
+        mobile: true
+    });
+    h.run("cellData[0] = {source: 'cam-ios-blocked', isLive: true, title: '大门', camId: 'cam-ios-blocked'}; executePlayInCell(0, 'cam-ios-blocked', true, '大门');");
+
+    const iframe = h.getEl('live-iframe-0');
+    const statusEl = h.getEl('live-status-0');
+    const innerVideo = {readyState: 0, videoWidth: 0, paused: true, poster: '', error: null, dataset: {autoplayBlocked: '1'}};
+    iframe.contentDocument = {
+        querySelector: sel => sel !== 'video-stream' ? null : ({
+            querySelector: inner => {
+                if (inner === 'video') return innerVideo;
+                if (inner === '.mode') return {innerText: 'loading'};
+                if (inner === '.status') return {innerText: ''};
+                return null;
+            },
+            ws: {readyState: 1}
+        })
+    };
+
+    h.fireActiveInterval();
+    assert.equal(statusEl.classList.contains('is-tap-to-play'), true);
+    assert.ok(statusEl.innerHTML.includes('点击播放'));
+
+    // If user taps the native play button directly, polling clears the overlay once playing.
+    innerVideo.paused = false;
+    innerVideo.readyState = 2;
+    h.fireActiveInterval();
+    assert.equal(statusEl.classList.contains('hidden'), true);
+});

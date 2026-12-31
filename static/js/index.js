@@ -4430,7 +4430,7 @@ function startLivePlayback(index, source, title, options = {}, basePath = '') {
     }, LIVE_MONITOR_INTERVAL_MS);
     state.timeoutTimer = setTimeout(() => {
         const current = livePlaybackStates[index];
-        if (!current || current.attemptId !== attemptId || current.connected) return;
+        if (!current || current.attemptId !== attemptId || current.connected || current.awaitingUserGesture) return;
         const kind = current.effectiveMode === 'webrtc' ? 'webrtc_error' : 'timeout';
         handleLiveAttemptFailure(index, attemptId, kind);
     }, LIVE_CONNECT_TIMEOUT_MS);
@@ -4461,10 +4461,12 @@ function inspectLiveIframeState(index, attemptId) {
     if (video) {
         const hasPosterFrame = typeof video.poster === 'string' && video.poster.startsWith('data:image/');
         if ((video.readyState >= 2 || video.videoWidth > 0) && !video.paused) {
+            state.awaitingUserGesture = false;
             markLiveAttemptConnected(index, attemptId);
             return;
         }
         if (hasPosterFrame) {
+            state.awaitingUserGesture = false;
             markLiveAttemptConnected(index, attemptId);
             return;
         }
@@ -4476,9 +4478,12 @@ function inspectLiveIframeState(index, attemptId) {
             handleLiveAttemptFailure(index, attemptId, kind, detail);
             return;
         }
-        // iOS WKWebView 经常拦截异步 play()，此时视频/模式已就绪但 paused=true；立即提示点击播放避免误超时。
+        // iOS WKWebView / ManagedMediaSource 经常在 readyState=0 且 mode='loading' 时就拦截异步 play()；
+        // 一旦捕获到 autoplayBlocked 或 WS 已连接但仍 paused 超过 2s，立即改为点击播放，避免干等超时。
+        const autoplayBlocked = video.dataset?.autoplayBlocked === '1';
         const streamNegotiated = modeText !== '' && modeText !== 'loading' && modeText !== 'error';
-        if (video.paused && (video.readyState >= 1 || (streamNegotiated && elapsed >= 1500))) {
+        const wsOpenPaused = videoStream.ws?.readyState === 1 && video.paused && isIOSWebView() && elapsed >= 2000;
+        if (video.paused && (autoplayBlocked || video.readyState >= 1 || (streamNegotiated && elapsed >= 1500) || wsOpenPaused)) {
             showLiveTapToPlayOverlay(index, attemptId, state.effectiveMode);
             return;
         }
