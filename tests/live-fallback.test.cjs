@@ -353,6 +353,7 @@ test('iOS WKWebView NotAllowedError switches to tap-to-play overlay and cancels 
         if (playAttempts === 1) {
             return Promise.reject(Object.assign(new Error('Autoplay blocked'), {name: 'NotAllowedError'}));
         }
+        nativePlayer.readyState = 2;
         return Promise.resolve();
     };
 
@@ -433,4 +434,49 @@ test('stream.html iframe with autoplayBlocked=1 switches immediately even when r
     innerVideo.readyState = 2;
     h.fireActiveInterval();
     assert.equal(statusEl.classList.contains('hidden'), true);
+});
+
+test('RTC tap-to-play includes mode switches and transitions to failure if play() fails or times out', async () => {
+    const h = createHarness({
+        ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
+        basePath: '/app/camkeep',
+        inIframe: true,
+        mobile: true
+    });
+    h.run("cellData[0] = {source: 'cam-rtc', isLive: true, title: '门口', camId: 'cam-rtc', liveMode: 'webrtc'}; executePlayInCell(0, 'cam-rtc', true, '门口', false, null, {liveMode: 'webrtc'});");
+
+    const iframe = h.getEl('live-iframe-0');
+    const statusEl = h.getEl('live-status-0');
+    const innerVideo = {
+        readyState: 0,
+        videoWidth: 0,
+        paused: true,
+        poster: '',
+        error: null,
+        dataset: {autoplayBlocked: '1'},
+        setAttribute() {},
+        play: () => Promise.reject(new Error('No video track'))
+    };
+    iframe.contentDocument = {
+        querySelector: sel => sel !== 'video-stream' ? null : ({
+            querySelector: inner => {
+                if (inner === 'video') return innerVideo;
+                if (inner === '.mode') return {innerText: 'loading'};
+                if (inner === '.status') return {innerText: ''};
+                return null;
+            },
+            ws: {readyState: 1}
+        })
+    };
+
+    h.fireActiveInterval();
+    assert.equal(statusEl.classList.contains('is-tap-to-play'), true);
+    assert.ok(statusEl.innerHTML.includes("switchLiveMode(0, 'mse'"));
+    assert.ok(statusEl.innerHTML.includes("switchLiveMode(0, 'hls'"));
+
+    h.run('resumeLiveFromUserGesture(0);');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(statusEl.classList.contains('is-error'), true);
+    assert.ok(statusEl.innerHTML.includes('WebRTC 连接失败'));
+    assert.ok(statusEl.innerHTML.includes('No video track'));
 });

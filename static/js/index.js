@@ -3976,9 +3976,11 @@ function hideLiveStatusOverlay(index) {
     el.innerHTML = '';
 }
 
+const LIVE_GESTURE_PLAY_TIMEOUT_MS = 8000;
+
 function showLiveTapToPlayOverlay(index, attemptId, effectiveMode) {
     const state = livePlaybackStates[index];
-    if (!state || state.attemptId !== attemptId || state.connected || state.awaitingUserGesture) return;
+    if (!state || state.attemptId !== attemptId || state.connected || state.awaitingUserGesture || state.userGestureAttempted) return;
     state.awaitingUserGesture = true;
     // 画面/会话已就绪只是等待用户手势，取消超时定时器避免误杀连接。
     if (state.timeoutTimer) {
@@ -3991,11 +3993,20 @@ function showLiveTapToPlayOverlay(index, attemptId, effectiveMode) {
     const iosWebViewHint = isIOSWebView()
         ? `<div class="live-status-hint">若 App 内强制全屏，可改用 <button type="button" class="live-status-inline-link" onclick="event.stopPropagation(); switchLiveMode(${index}, 'mjpeg', {ignoreOffline: true})">MJPEG</button> 窗口内预览</div>`
         : '';
+    const switchButtons = [
+        ['mse', 'MSE'],
+        ['hls', 'HLS'],
+        ['hls_ts', 'TS'],
+        ['mjpeg', 'MJPEG']
+    ].filter(([mode]) => mode !== effectiveMode)
+        .map(([mode, label]) => `<button type="button" class="live-status-btn" onclick="event.stopPropagation(); switchLiveMode(${index}, '${mode}', {ignoreOffline: true})">${label}</button>`)
+        .join('');
     el.classList.remove('hidden', 'is-loading', 'is-error');
     el.classList.add('is-tap-to-play');
     el.innerHTML = `
         <div class="live-status-tap-card" onclick="event.stopPropagation()">
             <button type="button" class="live-status-btn live-status-btn--primary live-status-tap-btn" onclick="event.stopPropagation(); resumeLiveFromUserGesture(${index})">画面已就绪，点击播放</button>
+            <div class="live-status-actions">${switchButtons}</div>
             ${iosWebViewHint}
         </div>
     `;
@@ -4005,6 +4016,8 @@ function resumeLiveFromUserGesture(index) {
     const state = livePlaybackStates[index];
     if (!state) return;
     state.awaitingUserGesture = false;
+    state.userGestureAttempted = true;
+    const attemptId = state.attemptId;
 
     const nativePlayer = document.getElementById(`native-player-${index}`);
     const liveIframe = document.getElementById(`live-iframe-${index}`);
@@ -4013,7 +4026,10 @@ function resumeLiveFromUserGesture(index) {
         targetVideo = nativePlayer;
     } else if (liveIframe) {
         try {
-            targetVideo = liveIframe.contentDocument?.querySelector?.('video') || null;
+            const doc = liveIframe.contentDocument;
+            targetVideo = doc?.querySelector?.('video-stream')?.querySelector?.('video')
+                || doc?.querySelector?.('video')
+                || null;
         } catch (e) {
             targetVideo = null;
         }
@@ -4024,12 +4040,33 @@ function resumeLiveFromUserGesture(index) {
         targetVideo.playsInline = true;
         targetVideo.setAttribute?.('webkit-playsinline', 'true');
         targetVideo.setAttribute?.('playsinline', '');
+        showLiveLoadingOverlay(index, state.effectiveMode, '正在启动播放...');
+        if (state.timeoutTimer) clearTimeout(state.timeoutTimer);
+        state.timeoutTimer = setTimeout(() => {
+            const current = livePlaybackStates[index];
+            if (!current || current.attemptId !== attemptId || current.connected) return;
+            const kind = current.effectiveMode === 'webrtc' ? 'webrtc_error' : 'timeout';
+            showLiveFailureState(index, current.effectiveMode, kind, '点击播放后仍未收到视频画面');
+        }, LIVE_GESTURE_PLAY_TIMEOUT_MS);
+
         const p = targetVideo.play?.();
         if (p && typeof p.then === 'function') {
-            p.then(() => markLiveAttemptConnected(index, state.attemptId)).catch(() => {});
+            p.then(() => {
+                const current = livePlaybackStates[index];
+                if (!current || current.attemptId !== attemptId) return;
+                if (targetVideo.readyState >= 2 || targetVideo.videoWidth > 0) {
+                    markLiveAttemptConnected(index, attemptId);
+                }
+            }).catch(err => {
+                const current = livePlaybackStates[index];
+                if (!current || current.attemptId !== attemptId || current.connected) return;
+                const kind = current.effectiveMode === 'webrtc' ? 'webrtc_error' : 'error';
+                const detail = err?.message || err?.name || '播放请求被拒绝';
+                showLiveFailureState(index, current.effectiveMode, kind, detail);
+            });
             return;
         }
-        markLiveAttemptConnected(index, state.attemptId);
+        markLiveAttemptConnected(index, attemptId);
         return;
     }
     hideLiveStatusOverlay(index);
@@ -4040,7 +4077,7 @@ function showLiveLoadingOverlay(index, effectiveMode, noticeText = '') {
     if (!el) return;
     const modeLabel = LIVE_MODE_LABELS[effectiveMode] || effectiveMode;
     const text = noticeText || `正在连接直播（${modeLabel}）...`;
-    el.classList.remove('hidden', 'is-error');
+    el.classList.remove('hidden', 'is-error', 'is-tap-to-play');
     el.classList.add('is-loading');
     el.innerHTML = `
         <div class="live-status-pill">
@@ -4074,7 +4111,7 @@ function showLiveErrorOverlay(index, effectiveMode, failure) {
         ? `<div class="live-status-detail">${escapeHtml(failure.detail)}</div>`
         : '';
 
-    el.classList.remove('hidden', 'is-loading');
+    el.classList.remove('hidden', 'is-loading', 'is-tap-to-play');
     el.classList.add('is-error');
     el.innerHTML = `
         <div class="live-status-card" onclick="event.stopPropagation()">
@@ -4483,7 +4520,7 @@ function inspectLiveIframeState(index, attemptId) {
         const autoplayBlocked = video.dataset?.autoplayBlocked === '1';
         const streamNegotiated = modeText !== '' && modeText !== 'loading' && modeText !== 'error';
         const wsOpenPaused = videoStream.ws?.readyState === 1 && video.paused && isIOSWebView() && elapsed >= 2000;
-        if (video.paused && (autoplayBlocked || video.readyState >= 1 || (streamNegotiated && elapsed >= 1500) || wsOpenPaused)) {
+        if (!state.userGestureAttempted && video.paused && (autoplayBlocked || video.readyState >= 1 || (streamNegotiated && elapsed >= 1500) || wsOpenPaused)) {
             showLiveTapToPlayOverlay(index, attemptId, state.effectiveMode);
             return;
         }

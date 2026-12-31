@@ -402,7 +402,7 @@ html.dark {
     position: absolute;
     top: 8px;
     left: 50%;
-    z-index: 20;
+    z-index: 35;
     display: flex;
     max-width: min(86%, 720px);
     align-items: center;
