@@ -7,7 +7,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"os"
 	"strings"
@@ -99,8 +98,8 @@ func startWebServer() {
 
 	// 让 CamKeep 作为统一网关，直接代理 go2rtc 的全能自适应直播功能
 	go2rtcURL, _ := url.Parse(fmt.Sprintf("http://%s:%d", constant.DefaultGo2rtcHost, constant.DefaultGo2rtcApiPort))
-	go2rtcProxy := httputil.NewSingleHostReverseProxy(go2rtcURL)
-	go2rtcProxyHandler := gin.WrapH(go2rtcProxy)
+	liveProxy := newGo2rtcLiveProxy(go2rtcURL)
+	go2rtcProxyHandler := gin.WrapH(liveProxy.proxy)
 
 	// 1. 代理 go2rtc 的自适应播放器页面及内部依赖的 JS (解决跨域和单端口问题)
 	protected.GET("/stream.html", requireQueryCameraAccess("src"), go2rtcProxyHandler)
@@ -108,11 +107,14 @@ func startWebServer() {
 	protected.GET("/video-rtc.js", go2rtcProxyHandler)
 	protected.GET("/webrtc.html", go2rtcProxyHandler)
 
-	// 2. 代理流媒体协商相关的 API (含 WebSocket 支持，自动兼容不同浏览器的降级)
-	protected.Any("/api/ws", requireQueryCameraAccess("src"), go2rtcProxyHandler)
+	// 2. 代理流媒体协商相关的 API (含 WebSocket 支持与 HLS 会话鉴权，自动兼容不同浏览器的降级)
+	protected.Any("/api/ws", requireQueryCameraAccess("src"), liveProxy.handleWS)
 	protected.Any("/api/webrtc", requireQueryCameraAccess("src"), go2rtcProxyHandler)
 	protected.Any("/api/stream.mp4", requireQueryCameraAccess("src"), go2rtcProxyHandler)
-	protected.Any("/api/stream.m3u8", requireQueryCameraAccess("src"), go2rtcProxyHandler)
+	protected.Any("/api/stream.m3u8", requireQueryCameraAccess("src"), liveProxy.handleStreamM3U8)
+	protected.Any("/api/hls/*filepath", liveProxy.handleHLS)
+	protected.GET("/api/stream.mjpeg", requireQueryCameraAccess("src"), go2rtcProxyHandler)
+	protected.GET("/api/frame.jpeg", requireQueryCameraAccess("src"), go2rtcProxyHandler)
 
 	// 5. 【全新】WebRTC 代理接口 (替代原来的 FLV 转码)
 	protected.POST("/webrtc/:id", handleWebRTCProxy)

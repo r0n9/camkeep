@@ -2410,6 +2410,8 @@ function renderGrid() {
                 <iframe id="live-iframe-${i}" class="${liveIframeClass}" allow="autoplay; fullscreen; microphone; camera"></iframe>
                 <div id="dplayer-${i}" class="w-full h-full hidden"></div>
                 <video id="native-player-${i}" class="w-full h-full object-contain hidden bg-black" playsinline controls></video>
+                <img id="live-mjpeg-${i}" class="w-full h-full object-contain hidden bg-black" alt="实时画面">
+                <div id="live-status-${i}" class="live-status-overlay hidden" aria-live="polite"></div>
                 <div id="empty-state-${i}" class="matrix-empty-state absolute inset-0 flex flex-col items-center justify-center text-gray-700 pointer-events-none group-hover:text-gray-500 transition-colors">
                     <svg class="w-8 h-8 mb-2 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"></path></svg>
                     <span class="text-xs font-bold tracking-wider uppercase opacity-50">窗口 ${i + 1}</span>
@@ -2444,7 +2446,7 @@ function renderGrid() {
                     cellData[i].title,
                     Boolean(cellData[i].forceNative),
                     cellData[i].warningMsg || null,
-                    {seekSeconds: cellData[i].seekSeconds}
+                    {seekSeconds: cellData[i].seekSeconds, liveMode: cellData[i].liveMode || 'auto'}
                 );
             }
         }
@@ -2482,6 +2484,8 @@ function clearCell(index) {
     const liveIframe = document.getElementById(`live-iframe-${index}`);
     const dplayerContainer = document.getElementById(`dplayer-${index}`);
     const nativePlayer = document.getElementById(`native-player-${index}`);
+    const liveMjpeg = document.getElementById(`live-mjpeg-${index}`);
+    const liveStatus = document.getElementById(`live-status-${index}`);
     const emptyState = document.getElementById(`empty-state-${index}`);
     const label = document.getElementById(`label-${index}`);
     const closeBtn = document.getElementById(`close-cell-${index}`);
@@ -2489,6 +2493,12 @@ function clearCell(index) {
     if (liveIframe) liveIframe.classList.add('hidden');
     if (dplayerContainer) dplayerContainer.classList.add('hidden');
     if (nativePlayer) nativePlayer.classList.add('hidden');
+    if (liveMjpeg) liveMjpeg.classList.add('hidden');
+    if (liveStatus) {
+        liveStatus.classList.add('hidden');
+        liveStatus.classList.remove('is-error', 'is-loading');
+        liveStatus.innerHTML = '';
+    }
     if (emptyState) {
         resetEmptyState(index);
         emptyState.classList.remove('hidden');
@@ -2530,8 +2540,10 @@ function clearCurrentRecordPlayback() {
 }
 
 function stopCellPlayback(index) {
+    clearLivePlaybackMonitor(index);
     const liveIframe = document.getElementById(`live-iframe-${index}`);
     const nativePlayer = document.getElementById(`native-player-${index}`);
+    const liveMjpeg = document.getElementById(`live-mjpeg-${index}`);
 
     if (dpInstances[index]) {
         dpInstances[index].destroy();
@@ -2541,6 +2553,10 @@ function stopCellPlayback(index) {
         nativePlayer.pause();
         nativePlayer.removeAttribute('src');
         nativePlayer.load();
+    }
+    if (liveMjpeg) {
+        liveMjpeg.classList?.add('hidden');
+        liveMjpeg.removeAttribute?.('src');
     }
     if (liveIframe) {
         closeLiveIframe(liveIframe);
@@ -3309,6 +3325,8 @@ function showProbeLoadingInCell(index, title, recordPath = '') {
     const liveIframe = document.getElementById(`live-iframe-${index}`);
     const dplayerContainer = document.getElementById(`dplayer-${index}`);
     const nativePlayer = document.getElementById(`native-player-${index}`);
+    const liveMjpeg = document.getElementById(`live-mjpeg-${index}`);
+    const liveStatus = document.getElementById(`live-status-${index}`);
     const emptyState = document.getElementById(`empty-state-${index}`);
     const label = document.getElementById(`label-${index}`);
     const closeBtn = document.getElementById(`close-cell-${index}`);
@@ -3316,6 +3334,12 @@ function showProbeLoadingInCell(index, title, recordPath = '') {
     if (liveIframe) liveIframe.classList.add('hidden');
     if (dplayerContainer) dplayerContainer.classList.add('hidden');
     if (nativePlayer) nativePlayer.classList.add('hidden');
+    if (liveMjpeg) liveMjpeg.classList.add('hidden');
+    if (liveStatus) {
+        liveStatus.classList.add('hidden');
+        liveStatus.classList.remove('is-error', 'is-loading');
+        liveStatus.innerHTML = '';
+    }
     if (label) {
         label.classList.remove('hidden');
         label.innerText = title;
@@ -3476,8 +3500,7 @@ function executePlayInCell(index, source, isLive, title, forceNative = false, wa
     if (isLive) {
         dplayerContainer.classList.add('hidden');
         nativePlayer.classList.add('hidden');
-        liveIframe.classList.remove('hidden');
-        liveIframe.src = `${basePath}/stream.html?src=${encodeURIComponent(source)}`;
+        startLivePlayback(index, source, title, options, basePath);
     } else {
         liveIframe.classList.add('hidden');
         liveIframe.src = '';
@@ -3571,6 +3594,466 @@ function resetEmptyState(index) {
         <svg class="w-8 h-8 mb-2 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"></path></svg>
         <span class="text-xs font-bold tracking-wider uppercase opacity-50">窗口 ${index + 1}</span>
     `;
+}
+
+// --- 直播模式回退与超时监控 ---
+const LIVE_CONNECT_TIMEOUT_MS = 12000;
+const LIVE_MONITOR_INTERVAL_MS = 600;
+const LIVE_WS_FAIL_GRACE_MS = 3000;
+const LIVE_MODE_LABELS = {
+    auto: '自动',
+    mse: '兼容 MSE',
+    hls: 'HLS',
+    mjpeg: 'MJPEG',
+    webrtc: 'WebRTC'
+};
+const livePlaybackStates = [];
+let liveAttemptSeq = 0;
+
+function isEmbeddedWebView() {
+    const ua = navigator.userAgent || '';
+    if (/fnos|trim|fnnas|;\s*wv\)|\bWebView\b/i.test(ua)) return true;
+    const isIOS = /iPhone|iPad|iPod/i.test(ua);
+    if (isIOS && /Mobile\//i.test(ua) && !/Safari\//i.test(ua)) return true;
+    return false;
+}
+
+function isConstrainedLiveEnvironment() {
+    let inGatewayIframe = false;
+    if (window.__BASE_PATH__) {
+        try {
+            inGatewayIframe = window.self !== window.top;
+        } catch (e) {
+            inGatewayIframe = true;
+        }
+    }
+    return isEmbeddedWebView() || isMobilePlayback() || inGatewayIframe;
+}
+
+function browserSupportsNativeHLS() {
+    const video = document.createElement('video');
+    return typeof video.canPlayType === 'function' && video.canPlayType('application/vnd.apple.mpegurl') !== '';
+}
+
+function normalizeLiveMode(mode) {
+    const normalized = String(mode || 'auto').trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(LIVE_MODE_LABELS, normalized) ? normalized : 'auto';
+}
+
+function resolveEffectiveLiveMode(requestedMode) {
+    const mode = normalizeLiveMode(requestedMode);
+    if (mode !== 'auto') return mode;
+    // 移动端 / 内嵌 WebView / 飞牛网关 iframe 默认跳过 WebRTC，避免穿透/UDP 不可达导致卡死。
+    return isConstrainedLiveEnvironment() ? 'mse' : 'auto';
+}
+
+function buildLiveStreamUrl(basePath, source, effectiveMode) {
+    const encoded = encodeURIComponent(source);
+    switch (effectiveMode) {
+        case 'mse':
+            return `${basePath}/stream.html?src=${encoded}&mode=mse,hls,mjpeg`;
+        case 'webrtc':
+            return `${basePath}/stream.html?src=${encoded}&mode=webrtc`;
+        case 'hls':
+            return `${basePath}/api/stream.m3u8?src=${encoded}&mp4`;
+        case 'mjpeg':
+            return `${basePath}/api/stream.mjpeg?src=${encoded}`;
+        default:
+            return `${basePath}/stream.html?src=${encoded}`;
+    }
+}
+
+function isHEVCErrorText(text) {
+    return /h265|hevc|hev1|hvc1|codecs?\s+not\s+matched|unsupported\s+codec/i.test(String(text || ''));
+}
+
+function isWebSocketErrorText(text) {
+    return /websocket|\bws\b|failed\s+to\s+construct|1006|connection\s+refused/i.test(String(text || ''));
+}
+
+function classifyLiveFailure(kind, detail, effectiveMode) {
+    const rawDetail = String(detail || '').trim();
+    const modeLabel = LIVE_MODE_LABELS[effectiveMode] || effectiveMode;
+    const hevcUnsupported = typeof browserSupportsHEVC === 'function' && !browserSupportsHEVC();
+
+    if (kind === 'codec_error' || isHEVCErrorText(rawDetail)) {
+        return {
+            title: '直播编码不兼容',
+            message: '当前浏览器或 WebView 不支持该摄像头编码（常见为 H.265/HEVC）。建议切换为 HLS / MJPEG 模式，或将摄像头预览码流改为 H.264。',
+            detail: rawDetail
+        };
+    }
+    if (kind === 'hls_unsupported') {
+        return {
+            title: '不支持原生 HLS',
+            message: '当前浏览器不支持直接播放 HLS 直播流，请尝试切换为兼容 MSE 或 MJPEG 模式。',
+            detail: rawDetail
+        };
+    }
+    if (kind === 'ws_error' || isWebSocketErrorText(rawDetail)) {
+        return {
+            title: '实时流连接失败',
+            message: 'WebSocket 通道未能建立或被网关中断。内嵌 WebView / 飞牛 App 可切换至 HLS 或 MJPEG（免 WebSocket）。',
+            detail: rawDetail
+        };
+    }
+    if (kind === 'webrtc_error') {
+        return {
+            title: 'WebRTC 连接失败',
+            message: '当前网络、穿透通道或 WebView 限制了 WebRTC 连接。请切换为兼容 MSE、HLS 或 MJPEG 模式。',
+            detail: rawDetail
+        };
+    }
+    if (kind === 'hls_error') {
+        return {
+            title: 'HLS 直播加载失败',
+            message: hevcUnsupported
+                ? 'HLS 流未能播放（可能是当前设备不支持 H.265，或摄像头流离线）。可尝试 MJPEG 或兼容 MSE。'
+                : 'HLS 流未能加载（请检查摄像头是否在线，或切换兼容 MSE / MJPEG）。',
+            detail: rawDetail
+        };
+    }
+    if (kind === 'mjpeg_error') {
+        return {
+            title: 'MJPEG 直播无法加载',
+            message: hevcUnsupported
+                ? 'MJPEG 预览流未能返回画面（若摄像头为 H.265 且未转码可能无法直接输出）。可尝试 HLS 或兼容 MSE。'
+                : 'MJPEG 流加载失败，请确认摄像头在线后重试或切换其他模式。',
+            detail: rawDetail
+        };
+    }
+    if (kind === 'timeout') {
+        return {
+            title: `直播加载超时（${modeLabel}）`,
+            message: hevcUnsupported
+                ? '等待实时画面超时，可能是网络/WebView 限制或 H.265 编码不兼容。可切换其他模式重试。'
+                : '等待实时画面超时，可能是网络穿透、WebSocket 代理或摄像头响应较慢。可切换其他模式重试。',
+            detail: rawDetail
+        };
+    }
+    return {
+        title: `直播播放失败（${modeLabel}）`,
+        message: '未能正常加载实时画面，请重试或切换其他兼容模式。',
+        detail: rawDetail
+    };
+}
+
+function clearLivePlaybackMonitor(index) {
+    const state = livePlaybackStates[index];
+    if (!state) return;
+    if (state.timeoutTimer) {
+        clearTimeout(state.timeoutTimer);
+        state.timeoutTimer = null;
+    }
+    if (state.monitorTimer) {
+        clearInterval(state.monitorTimer);
+        state.monitorTimer = null;
+    }
+    if (typeof state.cleanup === 'function') {
+        try {
+            state.cleanup();
+        } catch (e) {
+        }
+        state.cleanup = null;
+    }
+    livePlaybackStates[index] = null;
+    hideLiveStatusOverlay(index);
+}
+
+function getLiveStatusElement(index) {
+    return document.getElementById(`live-status-${index}`);
+}
+
+function hideLiveStatusOverlay(index) {
+    const el = getLiveStatusElement(index);
+    if (!el) return;
+    el.classList?.add('hidden');
+    el.classList?.remove('is-error', 'is-loading');
+    el.innerHTML = '';
+}
+
+function showLiveLoadingOverlay(index, effectiveMode, noticeText = '') {
+    const el = getLiveStatusElement(index);
+    if (!el) return;
+    const modeLabel = LIVE_MODE_LABELS[effectiveMode] || effectiveMode;
+    const text = noticeText || `正在连接直播（${modeLabel}）...`;
+    el.classList.remove('hidden', 'is-error');
+    el.classList.add('is-loading');
+    el.innerHTML = `
+        <div class="live-status-pill">
+            <span class="live-status-spinner" aria-hidden="true"></span>
+            <span>${escapeHtml(text)}</span>
+        </div>
+    `;
+}
+
+function showLiveErrorOverlay(index, effectiveMode, failure) {
+    const el = getLiveStatusElement(index);
+    if (!el) return;
+    const modeButtons = [
+        ['hls', 'HLS'],
+        ['mse', '兼容 MSE'],
+        ['mjpeg', 'MJPEG'],
+        ['webrtc', 'WebRTC']
+    ].map(([mode, label]) => {
+        const activeClass = effectiveMode === mode ? ' is-current' : '';
+        return `<button type="button" class="live-status-btn${activeClass}" onclick="event.stopPropagation(); switchLiveMode(${index}, '${mode}')">${label}</button>`;
+    }).join('');
+    const detailHtml = failure.detail
+        ? `<div class="live-status-detail">${escapeHtml(failure.detail)}</div>`
+        : '';
+
+    el.classList.remove('hidden', 'is-loading');
+    el.classList.add('is-error');
+    el.innerHTML = `
+        <div class="live-status-card" onclick="event.stopPropagation()">
+            <div class="live-status-title">${escapeHtml(failure.title)}</div>
+            <div class="live-status-message">${escapeHtml(failure.message)}</div>
+            ${detailHtml}
+            <div class="live-status-actions">
+                <button type="button" class="live-status-btn live-status-btn--primary" onclick="event.stopPropagation(); switchLiveMode(${index}, '${escapeHtml(effectiveMode)}')">重试</button>
+                ${modeButtons}
+            </div>
+        </div>
+    `;
+}
+
+function switchLiveMode(index, nextMode) {
+    const data = cellData[index];
+    if (!data || !data.isLive || !data.source) return;
+    const normalizedMode = normalizeLiveMode(nextMode);
+    cellData[index] = {...data, liveMode: normalizedMode};
+    executePlayInCell(index, data.source, true, data.title, false, null, {
+        liveMode: normalizedMode,
+        autoFallbackDone: true
+    });
+}
+
+function markLiveAttemptConnected(index, attemptId) {
+    const state = livePlaybackStates[index];
+    if (!state || state.attemptId !== attemptId || state.connected) return;
+    state.connected = true;
+    if (state.timeoutTimer) {
+        clearTimeout(state.timeoutTimer);
+        state.timeoutTimer = null;
+    }
+    if (state.monitorTimer) {
+        clearInterval(state.monitorTimer);
+        state.monitorTimer = null;
+    }
+    hideLiveStatusOverlay(index);
+}
+
+function handleLiveAttemptFailure(index, attemptId, kind, detail = '') {
+    const state = livePlaybackStates[index];
+    if (!state || state.attemptId !== attemptId || state.connected) return;
+
+    const data = cellData[index];
+    if (!data || !data.isLive || data.source !== state.source) return;
+
+    // 移动端 / 内嵌 WebView 下，兼容 MSE/自动模式失败时自动尝试一次免 WebSocket 的原生 HLS 回退。
+    const canAutoFallbackToHLS = !state.autoFallbackDone
+        && (state.effectiveMode === 'mse' || state.effectiveMode === 'auto')
+        && state.constrained
+        && browserSupportsNativeHLS()
+        && kind !== 'hls_unsupported'
+        && kind !== 'codec_error';
+
+    if (canAutoFallbackToHLS) {
+        cellData[index] = {...data, liveMode: 'hls'};
+        executePlayInCell(index, data.source, true, data.title, false, null, {
+            liveMode: 'hls',
+            autoFallbackDone: true,
+            fallbackNotice: '已自动切换为 HLS 兼容模式...'
+        });
+        return;
+    }
+
+    const failure = classifyLiveFailure(kind, detail, state.effectiveMode);
+    clearLivePlaybackMonitor(index);
+
+    const liveIframe = document.getElementById(`live-iframe-${index}`);
+    const nativePlayer = document.getElementById(`native-player-${index}`);
+    const liveMjpeg = document.getElementById(`live-mjpeg-${index}`);
+    if (liveIframe) {
+        closeLiveIframe(liveIframe);
+        liveIframe.classList.add('hidden');
+    }
+    if (nativePlayer) {
+        nativePlayer.pause();
+        nativePlayer.removeAttribute('src');
+        nativePlayer.load();
+        nativePlayer.classList.add('hidden');
+    }
+    if (liveMjpeg) {
+        liveMjpeg.removeAttribute('src');
+        liveMjpeg.classList.add('hidden');
+    }
+
+    showLiveErrorOverlay(index, state.effectiveMode, failure);
+}
+
+function startLivePlayback(index, source, title, options = {}, basePath = '') {
+    const liveIframe = document.getElementById(`live-iframe-${index}`);
+    const nativePlayer = document.getElementById(`native-player-${index}`);
+    const liveMjpeg = document.getElementById(`live-mjpeg-${index}`);
+    if (!liveIframe) return;
+
+    const requestedMode = normalizeLiveMode(options.liveMode || cellData[index]?.liveMode || 'auto');
+    const constrained = isConstrainedLiveEnvironment();
+    const effectiveMode = resolveEffectiveLiveMode(requestedMode);
+    const attemptId = ++liveAttemptSeq;
+    const startedAt = Date.now();
+    const streamUrl = buildLiveStreamUrl(basePath, source, effectiveMode);
+
+    clearLivePlaybackMonitor(index);
+    const state = {
+        attemptId,
+        source,
+        title,
+        mode: requestedMode,
+        effectiveMode,
+        constrained,
+        autoFallbackDone: Boolean(options.autoFallbackDone),
+        startedAt,
+        connected: false,
+        timeoutTimer: null,
+        monitorTimer: null,
+        cleanup: null
+    };
+    livePlaybackStates[index] = state;
+
+    if (liveMjpeg) {
+        liveMjpeg.classList.add('hidden');
+        liveMjpeg.removeAttribute('src');
+    }
+
+    if (effectiveMode === 'hls') {
+        liveIframe.classList.add('hidden');
+        if (!nativePlayer) return;
+        if (!browserSupportsNativeHLS()) {
+            handleLiveAttemptFailure(index, attemptId, 'hls_unsupported');
+            return;
+        }
+        showLiveLoadingOverlay(index, effectiveMode, options.fallbackNotice || '');
+        nativePlayer.classList.remove('hidden');
+        nativePlayer.playsInline = true;
+        nativePlayer.muted = true;
+        nativePlayer.autoplay = true;
+
+        const onReady = () => markLiveAttemptConnected(index, attemptId);
+        const onError = () => {
+            const code = nativePlayer.error?.code;
+            const detail = code ? `MediaError code=${code}` : '';
+            handleLiveAttemptFailure(index, attemptId, 'hls_error', detail);
+        };
+        nativePlayer.addEventListener('loadeddata', onReady);
+        nativePlayer.addEventListener('playing', onReady);
+        nativePlayer.addEventListener('error', onError);
+        state.cleanup = () => {
+            nativePlayer.removeEventListener('loadeddata', onReady);
+            nativePlayer.removeEventListener('playing', onReady);
+            nativePlayer.removeEventListener('error', onError);
+        };
+        nativePlayer.src = streamUrl;
+        nativePlayer.play().catch(() => {});
+        state.timeoutTimer = setTimeout(() => {
+            handleLiveAttemptFailure(index, attemptId, 'timeout');
+        }, LIVE_CONNECT_TIMEOUT_MS);
+        return;
+    }
+
+    if (effectiveMode === 'mjpeg') {
+        liveIframe.classList.add('hidden');
+        if (!liveMjpeg) return;
+        showLiveLoadingOverlay(index, effectiveMode, options.fallbackNotice || '');
+        liveMjpeg.classList.remove('hidden');
+
+        const onLoad = () => markLiveAttemptConnected(index, attemptId);
+        const onError = () => handleLiveAttemptFailure(index, attemptId, 'mjpeg_error');
+        liveMjpeg.addEventListener('load', onLoad);
+        liveMjpeg.addEventListener('error', onError);
+        state.cleanup = () => {
+            liveMjpeg.removeEventListener('load', onLoad);
+            liveMjpeg.removeEventListener('error', onError);
+        };
+        liveMjpeg.src = streamUrl;
+        state.timeoutTimer = setTimeout(() => {
+            handleLiveAttemptFailure(index, attemptId, 'timeout');
+        }, LIVE_CONNECT_TIMEOUT_MS);
+        return;
+    }
+
+    // auto / mse / webrtc: 通过同源代理的 go2rtc stream.html 播放并监听其状态与错误。
+    showLiveLoadingOverlay(index, effectiveMode, options.fallbackNotice || '');
+    liveIframe.classList.remove('hidden');
+    liveIframe.src = streamUrl;
+
+    state.monitorTimer = setInterval(() => {
+        inspectLiveIframeState(index, attemptId);
+    }, LIVE_MONITOR_INTERVAL_MS);
+    state.timeoutTimer = setTimeout(() => {
+        const current = livePlaybackStates[index];
+        if (!current || current.attemptId !== attemptId || current.connected) return;
+        const kind = current.effectiveMode === 'webrtc' ? 'webrtc_error' : 'timeout';
+        handleLiveAttemptFailure(index, attemptId, kind);
+    }, LIVE_CONNECT_TIMEOUT_MS);
+}
+
+function inspectLiveIframeState(index, attemptId) {
+    const state = livePlaybackStates[index];
+    if (!state || state.attemptId !== attemptId || state.connected) return;
+    const liveIframe = document.getElementById(`live-iframe-${index}`);
+    if (!liveIframe) return;
+
+    let doc;
+    try {
+        doc = liveIframe.contentDocument;
+    } catch (e) {
+        return;
+    }
+    if (!doc) return;
+
+    const videoStream = doc.querySelector('video-stream');
+    if (!videoStream) return;
+
+    const video = videoStream.querySelector('video');
+    if (video) {
+        const hasPosterFrame = typeof video.poster === 'string' && video.poster.startsWith('data:image/');
+        if (video.readyState >= 2 || video.videoWidth > 0 || hasPosterFrame) {
+            markLiveAttemptConnected(index, attemptId);
+            return;
+        }
+        if (video.error) {
+            const detail = video.error.message || `MediaError code=${video.error.code || 'unknown'}`;
+            handleLiveAttemptFailure(index, attemptId, isHEVCErrorText(detail) ? 'codec_error' : 'hls_error', detail);
+            return;
+        }
+    }
+
+    const modeText = String(videoStream.querySelector('.mode')?.innerText || '').trim().toLowerCase();
+    const statusText = String(videoStream.querySelector('.status')?.innerText || '').trim();
+    if (modeText === 'error' && statusText) {
+        if (isHEVCErrorText(statusText)) {
+            handleLiveAttemptFailure(index, attemptId, 'codec_error', statusText);
+        } else if (isWebSocketErrorText(statusText)) {
+            handleLiveAttemptFailure(index, attemptId, 'ws_error', statusText);
+        } else if (state.effectiveMode === 'webrtc') {
+            handleLiveAttemptFailure(index, attemptId, 'webrtc_error', statusText);
+        } else {
+            handleLiveAttemptFailure(index, attemptId, 'error', statusText);
+        }
+        return;
+    }
+
+    const elapsed = Date.now() - state.startedAt;
+    if (elapsed >= LIVE_WS_FAIL_GRACE_MS && videoStream.ws && videoStream.ws.readyState === 3) {
+        handleLiveAttemptFailure(index, attemptId, 'ws_error', 'WebSocket 已断开');
+        return;
+    }
+    if (state.effectiveMode === 'webrtc' && videoStream.pc && videoStream.pc.connectionState === 'failed') {
+        handleLiveAttemptFailure(index, attemptId, 'webrtc_error', 'ICE 连接失败');
+    }
 }
 
 // --- 历史录像逻辑 ---
