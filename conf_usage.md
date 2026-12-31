@@ -402,3 +402,8 @@ onvif://user:pass@192.168.1.12
 `dev`、`test` 或自定义版本不会被标记为“有新稳定版可升级”，但仍可能展示最新稳定版本参考。
 
 CamKeep 默认没有遥测，不上传视频、设备列表或使用行为。版本检查只请求 GitHub Releases 元数据。
+
+## 直播兼容与网络模式说明
+
+* **bridge 网络模式与 WebRTC**：推荐使用 `network_mode: "host"`。若改为 `bridge` 模式并仅映射 `8555/tcp` 与 `8555/udp`，需在 `config/go2rtc.yaml` 中显式配置 `webrtc.candidates`（例如宿主机局域网 IP 或域名），否则 WebRTC SDP 返回容器内网地址可能导致握手失败。
+* **移动端 / 内嵌 WebView 回退**：移动端、飞牛网关 `iframe` 或内嵌 WebView 默认跳过 WebRTC，优先尝试 `mse,hls,mjpeg`，失败/超时后自动回退至免 WebSocket 的原生 HLS（`/api/stream.m3u8`），并提供 `HLS (TS)`、纯视频（跳过 G.711/PCMA/PCMU 等不兼容音轨）与 `MJPEG` 切换入口。

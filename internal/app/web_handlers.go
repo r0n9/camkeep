@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1680,7 +1681,7 @@ func handleWebRTCProxy(c *gin.Context) {
 
 	// 接口被调用时不再需要发送 PUT 注册流，因为启动时已经统一注册好了！
 	// 直接发起 WebRTC 握手：
-	go2rtcWebRTCURL := fmt.Sprintf("%s/api/webrtc?src=%s", go2rtcHost, camID)
+	go2rtcWebRTCURL := fmt.Sprintf("%s/api/webrtc?src=%s", go2rtcHost, url.QueryEscape(camID))
 
 	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, go2rtcWebRTCURL, bytes.NewReader(sdpOffer))
 	if err != nil {

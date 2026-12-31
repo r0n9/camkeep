@@ -154,6 +154,13 @@
         } catch (e) {
         }
         syncTabUI();
+        if (isMobileMode()) {
+            if (next === 'monitor') {
+                window.CamKeepLive?.resumeFromBackground?.('mobile-tab');
+            } else {
+                window.CamKeepLive?.suspendForBackground?.('mobile-tab');
+            }
+        }
         if (!options.preserveScroll) {
             window.scrollTo({top: 0, behavior: options.instant ? 'auto' : 'smooth'});
         }

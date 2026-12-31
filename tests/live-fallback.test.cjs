@@ -9,17 +9,20 @@ function makeElement(id) {
     const classes = new Set(['hidden']);
     const listeners = new Map();
     const attrs = new Map();
-    return {
+    const el = {
         id,
         dataset: {},
         innerHTML: '',
         innerText: '',
         src: '',
+        srcAssignments: [],
         poster: '',
         readyState: 0,
         videoWidth: 0,
         error: null,
         contentDocument: null,
+        setAttribute: (name, value) => attrs.set(name, value),
+        getAttribute: name => attrs.get(name),
         classList: {
             add: (...names) => names.forEach(n => classes.add(n)),
             remove: (...names) => names.forEach(n => classes.delete(n)),
@@ -39,7 +42,10 @@ function makeElement(id) {
         },
         removeAttribute: name => {
             attrs.delete(name);
-            if (name === 'src') this.src = '';
+            if (name === 'src') {
+                el._src = '';
+                el.srcAssignments.push('removeAttribute');
+            }
         },
         pause() {},
         load() {},
@@ -48,12 +54,23 @@ function makeElement(id) {
         appendChild() {},
         canPlayType: type => (type.includes('mpegurl') ? 'maybe' : '')
     };
+    let currentSrc = '';
+    Object.defineProperty(el, '_src', {get: () => currentSrc, set: v => { currentSrc = v; }});
+    Object.defineProperty(el, 'src', {
+        get: () => currentSrc,
+        set: v => {
+            currentSrc = v;
+            el.srcAssignments.push(v);
+        }
+    });
+    return el;
 }
 
-function createHarness({ua = 'Mozilla/5.0', basePath = '', inIframe = false, hlsSupported = true, hevcSupported = true, mobile = false} = {}) {
+function createHarness({ua = 'Mozilla/5.0', basePath = '', inIframe = false, hlsSupported = true, hevcSupported = true, mobile = false, storage = new Map()} = {}) {
     const nodes = new Map();
     const timeouts = [];
     const intervals = [];
+    const docListeners = new Map();
     let timerId = 0;
 
     const getEl = id => {
@@ -72,27 +89,39 @@ function createHarness({ua = 'Mozilla/5.0', basePath = '', inIframe = false, hls
     win.self = win;
     win.top = inIframe ? {} : win;
 
+    const doc = {
+        readyState: 'loading',
+        hidden: false,
+        addEventListener(name, fn) {
+            if (!docListeners.has(name)) docListeners.set(name, []);
+            docListeners.get(name).push(fn);
+        },
+        dispatch(name) {
+            (docListeners.get(name) || []).slice().forEach(fn => fn());
+        },
+        getElementById: getEl,
+        createElement: tag => {
+            if (tag === 'video') {
+                return {
+                    canPlayType: type => {
+                        if (type.includes('mpegurl')) return hlsSupported ? 'maybe' : '';
+                        if (type.includes('hvc1') || type.includes('hev1')) return hevcSupported ? 'probably' : '';
+                        return '';
+                    }
+                };
+            }
+            return makeElement(tag);
+        }
+    };
+
     const context = vm.createContext({
         window: win,
         navigator: {userAgent: ua, platform: mobile ? 'iPhone' : 'MacIntel', maxTouchPoints: mobile ? 5 : 0},
-        document: {
-            readyState: 'loading',
-            addEventListener() {},
-            getElementById: getEl,
-            createElement: tag => {
-                if (tag === 'video') {
-                    return {
-                        canPlayType: type => {
-                            if (type.includes('mpegurl')) return hlsSupported ? 'maybe' : '';
-                            if (type.includes('hvc1') || type.includes('hev1')) return hevcSupported ? 'probably' : '';
-                            return '';
-                        }
-                    };
-                }
-                return makeElement(tag);
-            }
+        document: doc,
+        localStorage: {
+            getItem: key => storage.get(key) || null,
+            setItem: (key, value) => storage.set(key, value)
         },
-        localStorage: {getItem: () => null, setItem() {}},
         console: {error() {}, warn() {}, log() {}},
         setTimeout: (fn, ms) => {
             const id = ++timerId;
@@ -120,6 +149,8 @@ function createHarness({ua = 'Mozilla/5.0', basePath = '', inIframe = false, hls
 
     return {
         context,
+        doc,
+        storage,
         getEl,
         timeouts,
         intervals,
@@ -168,7 +199,7 @@ test('mobile/WebView auto-falls back once from MSE timeout to native HLS, then s
     nativePlayer.dispatch('error');
     assert.equal(statusEl.classList.contains('is-error'), true);
     assert.ok(statusEl.innerHTML.includes('HLS 直播加载失败'));
-    assert.ok(statusEl.innerHTML.includes('switchLiveMode(0, \'mjpeg\')'));
+    assert.ok(statusEl.innerHTML.includes("switchLiveMode(0, 'mjpeg', {ignoreOffline: true})"));
     assert.ok(statusEl.innerHTML.includes('重试'));
 });
 
@@ -212,4 +243,97 @@ test('manual MJPEG fallback loads image stream and clears loading overlay on loa
     mjpeg.dispatch('load');
     assert.equal(statusEl.classList.contains('hidden'), true);
     assert.equal(statusEl.innerHTML, '');
+
+    // Stopping MJPEG must clear src before removeAttribute for WebKit/Safari compatibility
+    mjpeg.srcAssignments.length = 0;
+    h.run('stopCellPlayback(0);');
+    assert.deepEqual(mjpeg.srcAssignments, ['', 'removeAttribute']);
+});
+
+test('audio codec error classifies separately and offers video-only / TS / FLAC options', () => {
+    const h = createHarness({basePath: '/app/camkeep', mobile: true});
+    h.run("cellData[0] = {source: 'cam-audio', isLive: true, title: '大华', camId: 'cam-audio'}; executePlayInCell(0, 'cam-audio', true, '大华');");
+
+    const iframe = h.getEl('live-iframe-0');
+    const statusEl = h.getEl('live-status-0');
+    iframe.contentDocument = {
+        querySelector: sel => sel !== 'video-stream' ? null : ({
+            querySelector: inner => {
+                if (inner === 'video') return {readyState: 0, videoWidth: 0, poster: '', error: null};
+                if (inner === '.mode') return {innerText: 'error'};
+                if (inner === '.status') return {innerText: 'mse: codecs not matched: audio:pcma'};
+                return null;
+            },
+            ws: {readyState: 1}
+        })
+    };
+
+    h.fireActiveInterval();
+    assert.equal(statusEl.classList.contains('is-error'), true);
+    assert.ok(statusEl.innerHTML.includes('音频编码不兼容'));
+    assert.ok(statusEl.innerHTML.includes('纯视频'));
+    assert.ok(statusEl.innerHTML.includes('音频转 FLAC'));
+    assert.equal(h.run("buildLiveStreamUrl('/app/camkeep', 'cam-audio', 'mse', {videoOnly: true})"), '/app/camkeep/stream.html?src=cam-audio&mode=mse,hls,mjpeg&media=video');
+    assert.equal(h.run("buildLiveStreamUrl('/app/camkeep', 'cam-audio', 'hls_ts')"), '/app/camkeep/api/stream.m3u8?src=cam-audio');
+    assert.equal(h.run("buildLiveStreamUrl('/app/camkeep', 'cam-audio', 'hls', {hlsFlac: true})"), '/app/camkeep/api/stream.m3u8?src=cam-audio&mp4=flac');
+});
+
+test('runtime HLS stall after connection triggers visible disconnect overlay', () => {
+    const h = createHarness({basePath: '/app/camkeep', mobile: true, hlsSupported: true});
+    h.run("cellData[0] = {source: 'cam-rt', isLive: true, title: '门口', camId: 'cam-rt', liveMode: 'hls'}; executePlayInCell(0, 'cam-rt', true, '门口', false, null, {liveMode: 'hls'});");
+
+    const nativePlayer = h.getEl('native-player-0');
+    const statusEl = h.getEl('live-status-0');
+    nativePlayer.dispatch('playing');
+    assert.equal(statusEl.classList.contains('hidden'), true);
+
+    nativePlayer.dispatch('stalled');
+    h.fireNextTimeout();
+    assert.equal(statusEl.classList.contains('is-error'), true);
+    assert.ok(statusEl.innerHTML.includes('直播已中断'));
+});
+
+test('visibilitychange suspends live playback after delay and resumes on foreground', () => {
+    const h = createHarness({basePath: '/app/camkeep', mobile: true});
+    h.run("initLiveLifecycleListeners(); cellData[0] = {source: 'cam-vis', isLive: true, title: '车库', camId: 'cam-vis'}; executePlayInCell(0, 'cam-vis', true, '车库');");
+
+    const statusEl = h.getEl('live-status-0');
+    h.doc.hidden = true;
+    h.doc.dispatch('visibilitychange');
+    // Fire the hidden suspend timer
+    const suspendTimer = [...h.timeouts].reverse().find(t => !t.cleared && t.ms === 8000);
+    assert.ok(suspendTimer, 'expected visibility suspend timer');
+    suspendTimer.cleared = true;
+    suspendTimer.fn();
+    assert.ok(statusEl.innerHTML.includes('直播已暂停'));
+
+    h.doc.hidden = false;
+    h.doc.dispatch('visibilitychange');
+    assert.ok(statusEl.innerHTML.includes('正在连接直播'));
+});
+
+test('manual mode switch persists preference across sessions, auto fallback does not', () => {
+    const storage = new Map();
+    const first = createHarness({basePath: '/app/camkeep', mobile: true, storage});
+    first.run("cellData[0] = {source: 'cam-p', isLive: true, title: '前门', camId: 'cam-p'}; executePlayInCell(0, 'cam-p', true, '前门'); switchLiveMode(0, 'hls_ts', {videoOnly: true});");
+
+    const second = createHarness({basePath: '/app/camkeep', mobile: true, storage});
+    second.run("cellData[0] = {source: 'cam-p2', isLive: true, title: '后门', camId: 'cam-p2'}; executePlayInCell(0, 'cam-p2', true, '后门');");
+    assert.equal(second.getEl('native-player-0').src, '/app/camkeep/api/stream.m3u8?src=cam-p2');
+    assert.ok(second.getEl('live-mode-btn-0').innerText.includes('TS'));
+});
+
+test('offline status short-circuits live playback immediately unless ignoreOffline is set', () => {
+    const h = createHarness({basePath: '/app/camkeep', mobile: false});
+    h.run("latestCameraStatusEntries = [{id: 'cam-off', cam: {stream_state: 'offline'}}]; cellData[0] = {source: 'cam-off', isLive: true, title: '离线设备', camId: 'cam-off'}; executePlayInCell(0, 'cam-off', true, '离线设备');");
+
+    const statusEl = h.getEl('live-status-0');
+    const iframe = h.getEl('live-iframe-0');
+    assert.equal(statusEl.classList.contains('is-error'), true);
+    assert.ok(statusEl.innerHTML.includes('摄像头当前离线'));
+    assert.ok(statusEl.innerHTML.includes('仍尝试连接'));
+    assert.equal(iframe.src, 'about:blank');
+
+    h.run("switchLiveMode(0, 'mse', {ignoreOffline: true, persist: false});");
+    assert.equal(iframe.src, '/stream.html?src=cam-off&mode=mse,hls,mjpeg'.replace('/stream.html', '/app/camkeep/stream.html'));
 });

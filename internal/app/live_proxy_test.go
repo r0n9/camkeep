@@ -3,6 +3,7 @@ package app
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"io"
@@ -74,6 +75,7 @@ func TestGo2rtcStreamM3U8AndHLSProxyWithAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	liveProxy := newGo2rtcLiveProxy(u)
+	var gotHLSUpstreamQuery string
 	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Path {
 		case "/api/stream.m3u8":
@@ -90,12 +92,14 @@ func TestGo2rtcStreamM3U8AndHLSProxyWithAuth(t *testing.T) {
 				Body:       io.NopCloser(strings.NewReader("#EXTM3U\nhls/playlist.m3u8?id=session-b\n")),
 			}, nil
 		case "/api/hls/playlist.m3u8":
+			gotHLSUpstreamQuery = r.URL.RawQuery
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Content-Type": []string{"application/vnd.apple.mpegurl"}},
-				Body:       io.NopCloser(strings.NewReader("#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4?id=" + r.URL.Query().Get("id") + "\"\n")),
+				Body:       io.NopCloser(strings.NewReader("#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4?id=" + r.URL.Query().Get("id") + "\"\n#EXTINF:0.500,\nsegment.m4s?id=" + r.URL.Query().Get("id") + "&n=1\n")),
 			}, nil
 		case "/api/hls/segment.m4s":
+			gotHLSUpstreamQuery = r.URL.RawQuery
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Content-Type": []string{"video/mp4"}},
@@ -112,6 +116,10 @@ func TestGo2rtcStreamM3U8AndHLSProxyWithAuth(t *testing.T) {
 	liveProxy.httpClient.Transport = transport
 	liveProxy.proxy.Transport = transport
 
+	if liveProxy.proxy.FlushInterval != -1 {
+		t.Fatalf("expected proxy FlushInterval -1, got %v", liveProxy.proxy.FlushInterval)
+	}
+
 	// 注册路由并模拟受限用户（只允许访问 cam-a）
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
@@ -126,27 +134,44 @@ func TestGo2rtcStreamM3U8AndHLSProxyWithAuth(t *testing.T) {
 	r.Any("/api/stream.m3u8", requireQueryCameraAccess("src"), liveProxy.handleStreamM3U8)
 	r.Any("/api/hls/*filepath", liveProxy.handleHLS)
 
-	// 1. 请求 cam-a 的 stream.m3u8，返回相对 redirect 且登记 session-a -> cam-a
+	// 1. 请求 cam-a 的 stream.m3u8，后端直接跟随内部 /api/hls/ 跳转并返回重写后的 200 播放列表
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/stream.m3u8?src=cam-a&mp4", nil))
-	if w.Code != http.StatusFound {
-		t.Fatalf("expected 302, got %d body=%s", w.Code, w.Body.String())
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 after following internal HLS redirect, got %d body=%s", w.Code, w.Body.String())
 	}
-	if gotLoc := w.Header().Get("Location"); gotLoc != "hls/playlist.m3u8?id=session-a" {
-		t.Fatalf("expected relative hls Location, got %q", gotLoc)
+	if w.Header().Get("X-Accel-Buffering") != "no" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("expected anti-buffering headers, got X-Accel-Buffering=%q Cache-Control=%q", w.Header().Get("X-Accel-Buffering"), w.Header().Get("Cache-Control"))
+	}
+	bodyStr := w.Body.String()
+	if !strings.Contains(bodyStr, `URI="hls/init.mp4?id=session-a"`) || !strings.Contains(bodyStr, "hls/segment.m4s?id=session-a&n=1") {
+		t.Fatalf("expected rewritten relative hls URIs, got %s", bodyStr)
 	}
 
-	// 2. 使用已登记的 session-a 访问允许的 HLS 资源应成功
+	// 2. 使用已登记的 session-a 访问允许的 HLS 资源应成功，且清洗多余查询参数
 	wRec := &closeNotifyRecorder{ResponseRecorder: httptest.NewRecorder()}
 	r.ServeHTTP(wRec, httptest.NewRequest(http.MethodGet, "/api/hls/playlist.m3u8?id=session-a", nil))
 	if wRec.Code != http.StatusOK || !strings.Contains(wRec.Body.String(), "init.mp4?id=session-a") {
 		t.Fatalf("expected 200 playlist, got %d body=%s", wRec.Code, wRec.Body.String())
 	}
+	if wRec.Header().Get("X-Accel-Buffering") != "no" {
+		t.Fatalf("expected X-Accel-Buffering: no on HLS proxy, got %q", wRec.Header().Get("X-Accel-Buffering"))
+	}
 
 	wRec = &closeNotifyRecorder{ResponseRecorder: httptest.NewRecorder()}
-	r.ServeHTTP(wRec, httptest.NewRequest(http.MethodGet, "/api/hls/segment.m4s?id=session-a", nil))
+	r.ServeHTTP(wRec, httptest.NewRequest(http.MethodGet, "/api/hls/segment.m4s?id=session-a&n=2&extra=evil", nil))
 	if wRec.Code != http.StatusOK || wRec.Body.String() != "seg-data" {
 		t.Fatalf("expected 200 segment, got %d body=%s", wRec.Code, wRec.Body.String())
+	}
+	if strings.Contains(gotHLSUpstreamQuery, "extra=") || !strings.Contains(gotHLSUpstreamQuery, "id=session-a") || !strings.Contains(gotHLSUpstreamQuery, "n=2") {
+		t.Fatalf("expected sanitized upstream query, got %q", gotHLSUpstreamQuery)
+	}
+
+	// 2b. 重复 id 参数必须被拒绝（防止前后解析歧义）
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/hls/playlist.m3u8?id=session-a&id=session-b", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for duplicate id, got %d", w.Code)
 	}
 
 	// 3. 受限用户访问他人（cam-b）的 HLS session 应被拒绝（403）
@@ -268,7 +293,7 @@ func TestRelayHijackedWSRegistersHLSBeforeClientReceivesFrame(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		liveProxy.relayHijackedWS(proxyClientEnd, nil, proxyUpstreamEnd, bufio.NewReader(proxyUpstreamEnd), resp, "cam-ws-e2e")
+		liveProxy.relayHijackedWS(context.Background(), proxyClientEnd, nil, proxyUpstreamEnd, bufio.NewReader(proxyUpstreamEnd), resp, "cam-ws-e2e")
 	}()
 
 	go func() {
@@ -312,6 +337,120 @@ func TestRelayHijackedWSRegistersHLSBeforeClientReceivesFrame(t *testing.T) {
 	}
 	_ = clientEnd.Close()
 	<-done
+}
+
+func TestHandleStreamHTMLInjectsMediaParam(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	u, _ := url.Parse("http://go2rtc.internal:1984")
+	liveProxy := newGo2rtcLiveProxy(u)
+	var gotQuery string
+	liveProxy.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		gotQuery = r.URL.RawQuery
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/html; charset=utf-8"}},
+			Body:       io.NopCloser(strings.NewReader("<script>video.mode = 'mse';\n        video.src = new URL('api/ws', location.href);</script>")),
+		}, nil
+	})
+
+	r := gin.New()
+	r.GET("/stream.html", liveProxy.handleStreamHTML)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/stream.html?src=cam1&mode=mse&media=video", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), `video.media = "video";`) {
+		t.Fatalf("expected injected video.media, got %s", w.Body.String())
+	}
+	if strings.Contains(gotQuery, "media=") {
+		t.Fatalf("expected media query stripped before upstream, got %q", gotQuery)
+	}
+	if w.Header().Get("X-Accel-Buffering") != "no" {
+		t.Fatalf("expected X-Accel-Buffering: no, got %q", w.Header().Get("X-Accel-Buffering"))
+	}
+}
+
+func TestRelayHijackedWSClosesOnContextCancel(t *testing.T) {
+	u, _ := url.Parse("http://127.0.0.1:1984")
+	liveProxy := newGo2rtcLiveProxy(u)
+
+	clientEnd, proxyClientEnd := net.Pipe()
+	proxyUpstreamEnd, upstreamEnd := net.Pipe()
+	defer clientEnd.Close()
+	defer upstreamEnd.Close()
+
+	resp := &http.Response{
+		Status:        "101 Switching Protocols",
+		StatusCode:    http.StatusSwitchingProtocols,
+		Proto:         "HTTP/1.1",
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Header:        http.Header{"Upgrade": []string{"websocket"}, "Connection": []string{"Upgrade"}},
+		ContentLength: -1,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		liveProxy.relayHijackedWS(ctx, proxyClientEnd, nil, proxyUpstreamEnd, bufio.NewReader(proxyUpstreamEnd), resp, "cam-ctx")
+	}()
+
+	_ = clientEnd.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := http.ReadResponse(bufio.NewReader(clientEnd), nil); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected relayHijackedWS to exit promptly after context cancel")
+	}
+}
+
+func TestHandleWebRTCProxyEscapesCamIDAndEnforcesAccess(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	setCurrentConfigForAppTest(t, constant.Config{
+		Cameras: []constant.Camera{
+			{ID: "cam a/1"},
+			{ID: "cam-secret"},
+		},
+	})
+
+	var gotRawQuery string
+	swapGo2rtcInternalHTTPClientForTest(t, &http.Client{
+		Timeout: go2rtcHTTPTimeout,
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			gotRawQuery = req.URL.RawQuery
+			return textResponseForTest(req, http.StatusOK, "application/sdp", "ok-sdp")
+		}),
+	})
+
+	// 1. 特殊字符 camID 正确 URL 转义
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Params = gin.Params{{Key: "id", Value: "cam a/1"}}
+	c.Request = httptest.NewRequest(http.MethodPost, "/webrtc/cam", strings.NewReader("offer"))
+	handleWebRTCProxy(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if gotRawQuery != "src=cam+a%2F1" {
+		t.Fatalf("expected escaped src query, got %q", gotRawQuery)
+	}
+
+	// 2. 受限用户访问未授权摄像头返回 403
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Set(authContextKey, currentUser{ID: "u1", Username: "viewer", Role: userRoleViewer, CameraIDs: []string{"cam a/1"}})
+	c.Params = gin.Params{{Key: "id", Value: "cam-secret"}}
+	c.Request = httptest.NewRequest(http.MethodPost, "/webrtc/cam-secret", strings.NewReader("offer"))
+	handleWebRTCProxy(c)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", w.Code)
+	}
 }
 
 type closeNotifyRecorder struct {

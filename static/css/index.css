@@ -932,6 +932,97 @@ html.dark {
     color: #fcd34d;
 }
 
+.live-status-btn--accent {
+    border-color: rgba(16, 185, 129, 0.65);
+    background: rgba(5, 150, 105, 0.9);
+    color: #ecfdf5;
+}
+
+.live-status-btn--accent:hover {
+    background: #047857;
+}
+
+.live-mode-control {
+    position: relative;
+    pointer-events: auto;
+    flex-shrink: 0;
+}
+
+.live-mode-control.hidden {
+    display: none;
+}
+
+.live-mode-btn {
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.42);
+    color: rgba(255, 255, 255, 0.85);
+    font-size: 10px;
+    font-weight: 800;
+    line-height: 1.2;
+    padding: 3px 7px;
+    opacity: 0.62;
+    cursor: pointer;
+    backdrop-filter: blur(8px);
+    transition: opacity 0.2s ease, background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.matrix-cell:hover .live-mode-btn,
+.live-mode-btn[aria-expanded="true"] {
+    opacity: 1;
+    background: rgba(15, 23, 42, 0.82);
+    border-color: rgba(96, 165, 250, 0.45);
+    color: #ffffff;
+}
+
+.live-mode-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 40;
+    min-width: 138px;
+    padding: 4px;
+    border-radius: 10px;
+    background: rgba(15, 23, 42, 0.95);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.4);
+    backdrop-filter: blur(10px);
+}
+
+.live-mode-menu.hidden {
+    display: none;
+}
+
+.live-mode-menu-item {
+    display: block;
+    width: 100%;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: rgba(241, 245, 249, 0.9);
+    font-size: 11px;
+    font-weight: 700;
+    text-align: left;
+    padding: 6px 8px;
+    cursor: pointer;
+}
+
+.live-mode-menu-item:hover {
+    background: rgba(59, 130, 246, 0.22);
+    color: #ffffff;
+}
+
+.live-mode-menu-item.is-active {
+    background: rgba(37, 99, 235, 0.4);
+    color: #93c5fd;
+}
+
+.live-mode-menu-sep {
+    height: 1px;
+    margin: 4px 2px;
+    background: rgba(255, 255, 255, 0.1);
+}
+
 #focusIndicator {
     width: fit-content;
     max-width: min(52vw, 420px);

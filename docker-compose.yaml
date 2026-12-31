@@ -16,5 +16,5 @@ services:
 #      - "9110:9110"      # CamKeep Web 控制台
 #      - "1984:1984"      # go2rtc API 端口
 #      - "8554:8554"      # RTSP 服务端口
-#      - "8555:8555/tcp"  # WebRTC 端口 (必须暴露，否则无画面)
+#      - "8555:8555/tcp"  # WebRTC 端口 (bridge 模式下除映射端口外，还需在 go2rtc.yaml 配置 webrtc.candidates)
 #      - "8555:8555/udp"

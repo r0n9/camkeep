@@ -102,7 +102,7 @@ func startWebServer() {
 	go2rtcProxyHandler := gin.WrapH(liveProxy.proxy)
 
 	// 1. 代理 go2rtc 的自适应播放器页面及内部依赖的 JS (解决跨域和单端口问题)
-	protected.GET("/stream.html", requireQueryCameraAccess("src"), go2rtcProxyHandler)
+	protected.GET("/stream.html", requireQueryCameraAccess("src"), liveProxy.handleStreamHTML)
 	protected.GET("/video-stream.js", go2rtcProxyHandler)
 	protected.GET("/video-rtc.js", go2rtcProxyHandler)
 	protected.GET("/webrtc.html", go2rtcProxyHandler)

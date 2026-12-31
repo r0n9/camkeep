@@ -58,13 +58,13 @@ function createPage(storage = new Map(), username = 'viewer', source = 'local') 
         state: () => JSON.parse(run('JSON.stringify({layout: currentLayout, activeCell, cameras: liveMatrixCameraIds, cells: cellData})')),
         saved: () => JSON.parse(storage.get(run('liveMatrixStorageKey()'))),
         async status(payload, status = 200) {
-            context.fetch = async () => ({ok: status === 200, status, json: async () => payload});
+            context.fetch = async () => ({ok: status === 200, status, headers: {get: () => null}, json: async () => payload});
             await run('loadStatus()');
         },
         async start(payload = {}) {
             let request;
             context.DPlayer = function () {};
-            context.fetch = async () => ({ok: true, json: async () => payload});
+            context.fetch = async () => ({ok: true, headers: {get: () => null}, json: async () => payload});
             run('loadStatus = ((original) => () => captureStatusRequest(original()))(loadStatus);');
             context.captureStatusRequest = promise => (request = promise);
             run('window.onload()');
