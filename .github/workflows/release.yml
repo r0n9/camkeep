@@ -11,7 +11,7 @@ permissions:
   packages: write
 
 env:
-  GO2RTC_VERSION: v1.9.15
+  GO2RTC_VERSION: v1.11.0
 
 jobs:
   # ==========================================

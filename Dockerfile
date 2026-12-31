@@ -8,7 +8,7 @@ ARG TARGETARCH
 ARG VERSION="dev"
 
 # go2rtc 版本
-ARG Go2rtcVersion="v1.9.15"
+ARG Go2rtcVersion="v1.11.0"
 
 RUN apk add --no-cache wget
 
