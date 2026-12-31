@@ -206,12 +206,10 @@ func newGo2rtcLiveProxy(targetURL *url.URL) *go2rtcLiveProxy {
 	}
 }
 
+const streamHTMLInlineVideoBootstrap = `<script>(function(){var f=function(v){if(!v||v.tagName!=='VIDEO')return;v.muted=true;v.defaultMuted=true;v.autoplay=true;v.playsInline=true;v.setAttribute('muted','');v.setAttribute('autoplay','');v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','true');};document.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('video').forEach(f);});new MutationObserver(function(ms){ms.forEach(function(m){m.addedNodes.forEach(function(n){if(n.tagName==='VIDEO')f(n);else if(n.querySelectorAll)n.querySelectorAll('video').forEach(f);});});}).observe(document.documentElement,{childList:true,subtree:true});})();</script>`
+
 func (p *go2rtcLiveProxy) handleStreamHTML(c *gin.Context) {
 	media := normalizeStreamMediaParam(c.Query("media"))
-	if media == "" {
-		p.proxy.ServeHTTP(c.Writer, c.Request)
-		return
-	}
 
 	upstreamURL := *p.targetURL
 	upstreamURL.Path = "/stream.html"
@@ -238,7 +236,10 @@ func (p *go2rtcLiveProxy) handleStreamHTML(c *gin.Context) {
 	}
 
 	if resp.StatusCode == http.StatusOK {
-		body = injectStreamHTMLMedia(body, media)
+		body = injectStreamHTMLInlineBootstrap(body)
+		if media != "" {
+			body = injectStreamHTMLMedia(body, media)
+		}
 	}
 	copyProxyResponseHeaders(c.Writer.Header(), resp.Header)
 	c.Writer.Header().Del("Content-Length")
@@ -246,6 +247,20 @@ func (p *go2rtcLiveProxy) handleStreamHTML(c *gin.Context) {
 	c.Writer.Header().Set("Cache-Control", "no-store")
 	c.Writer.WriteHeader(resp.StatusCode)
 	_, _ = c.Writer.Write(body)
+}
+
+func injectStreamHTMLInlineBootstrap(html []byte) []byte {
+	lower := bytes.ToLower(html)
+	idx := bytes.Index(lower, []byte("</head>"))
+	if idx >= 0 {
+		out := make([]byte, 0, len(html)+len(streamHTMLInlineVideoBootstrap)+1)
+		out = append(out, html[:idx]...)
+		out = append(out, streamHTMLInlineVideoBootstrap...)
+		out = append(out, '\n')
+		out = append(out, html[idx:]...)
+		return out
+	}
+	return append([]byte(streamHTMLInlineVideoBootstrap+"\n"), html...)
 }
 
 func normalizeStreamMediaParam(raw string) string {

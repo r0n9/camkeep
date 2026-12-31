@@ -337,3 +337,65 @@ test('offline status short-circuits live playback immediately unless ignoreOffli
     h.run("switchLiveMode(0, 'mse', {ignoreOffline: true, persist: false});");
     assert.equal(iframe.src, '/stream.html?src=cam-off&mode=mse,hls,mjpeg'.replace('/stream.html', '/app/camkeep/stream.html'));
 });
+
+test('iOS WKWebView NotAllowedError switches to tap-to-play overlay and cancels timeout', async () => {
+    const h = createHarness({
+        ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 fnOSApp',
+        basePath: '/app/camkeep',
+        inIframe: true,
+        mobile: true,
+        hlsSupported: true
+    });
+    const nativePlayer = h.getEl('native-player-0');
+    let playAttempts = 0;
+    nativePlayer.play = () => {
+        playAttempts++;
+        if (playAttempts === 1) {
+            return Promise.reject(Object.assign(new Error('Autoplay blocked'), {name: 'NotAllowedError'}));
+        }
+        return Promise.resolve();
+    };
+
+    h.run("cellData[0] = {source: 'cam-ios', isLive: true, title: '门口', camId: 'cam-ios', liveMode: 'hls'}; executePlayInCell(0, 'cam-ios', true, '门口', false, null, {liveMode: 'hls'});");
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const statusEl = h.getEl('live-status-0');
+    assert.equal(statusEl.classList.contains('is-tap-to-play'), true);
+    assert.ok(statusEl.innerHTML.includes('点击播放'));
+    assert.ok(statusEl.innerHTML.includes('MJPEG'));
+    assert.equal(h.timeouts.filter(t => !t.cleared).length, 0, 'timeout timer must be cleared when awaiting user gesture');
+
+    h.run('resumeLiveFromUserGesture(0);');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(playAttempts, 2);
+    assert.equal(statusEl.classList.contains('hidden'), true);
+});
+
+test('stream.html iframe with readyState >= 1 and paused=true shows tap-to-play instead of looping', () => {
+    const h = createHarness({
+        ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 fnOSApp',
+        basePath: '/app/camkeep',
+        inIframe: true,
+        mobile: true
+    });
+    h.run("cellData[0] = {source: 'cam-ios-if', isLive: true, title: '大厅', camId: 'cam-ios-if'}; executePlayInCell(0, 'cam-ios-if', true, '大厅');");
+
+    const iframe = h.getEl('live-iframe-0');
+    const statusEl = h.getEl('live-status-0');
+    iframe.contentDocument = {
+        querySelector: sel => sel !== 'video-stream' ? null : ({
+            querySelector: inner => {
+                if (inner === 'video') return {readyState: 1, videoWidth: 0, paused: true, poster: '', error: null};
+                if (inner === '.mode') return {innerText: 'HLS'};
+                if (inner === '.status') return {innerText: ''};
+                return null;
+            },
+            ws: {readyState: 1}
+        })
+    };
+
+    h.fireActiveInterval();
+    assert.equal(statusEl.classList.contains('is-tap-to-play'), true);
+    assert.ok(statusEl.innerHTML.includes('点击播放'));
+    assert.ok(statusEl.innerHTML.includes('MJPEG'));
+});

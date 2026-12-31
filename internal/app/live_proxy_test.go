@@ -359,13 +359,14 @@ func TestHandleStreamHTMLInjectsMediaParam(t *testing.T) {
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"text/html; charset=utf-8"}},
-			Body:       io.NopCloser(strings.NewReader("<script>video.mode = 'mse';\n        video.src = new URL('api/ws', location.href);</script>")),
+			Body:       io.NopCloser(strings.NewReader("<html><head><title>stream</title></head><body><script>video.mode = 'mse';\n        video.src = new URL('api/ws', location.href);</script></body></html>")),
 		}, nil
 	})
 
 	r := gin.New()
 	r.GET("/stream.html", liveProxy.handleStreamHTML)
 
+	// 1. 带 media=video 参数时同时注入 inline/muted 引导与 video.media
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/stream.html?src=cam1&mode=mse&media=video", nil))
 	if w.Code != http.StatusOK {
@@ -374,11 +375,24 @@ func TestHandleStreamHTMLInjectsMediaParam(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `video.media = "video";`) {
 		t.Fatalf("expected injected video.media, got %s", w.Body.String())
 	}
+	if !strings.Contains(w.Body.String(), `webkit-playsinline`) || !strings.Contains(w.Body.String(), `v.muted=true`) {
+		t.Fatalf("expected inline muted bootstrap script injected, got %s", w.Body.String())
+	}
 	if strings.Contains(gotQuery, "media=") {
 		t.Fatalf("expected media query stripped before upstream, got %q", gotQuery)
 	}
 	if w.Header().Get("X-Accel-Buffering") != "no" {
 		t.Fatalf("expected X-Accel-Buffering: no, got %q", w.Header().Get("X-Accel-Buffering"))
+	}
+
+	// 2. 不带 media 参数时也应注入 iOS inline/muted 引导
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/stream.html?src=cam1", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), `webkit-playsinline`) || strings.Contains(w.Body.String(), `video.media =`) {
+		t.Fatalf("unexpected body without media param: %s", w.Body.String())
 	}
 }
 

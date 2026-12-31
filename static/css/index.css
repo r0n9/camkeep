@@ -825,6 +825,44 @@ html.dark {
     pointer-events: auto;
 }
 
+.live-status-overlay.is-tap-to-play {
+    background: rgba(2, 6, 23, 0.35);
+    pointer-events: auto;
+}
+
+.live-status-tap-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: rgba(15, 23, 42, 0.84);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    backdrop-filter: blur(8px);
+}
+
+.live-status-tap-btn {
+    padding: 7px 14px;
+    font-size: 12px;
+}
+
+.live-status-hint {
+    font-size: 11px;
+    color: rgba(226, 232, 240, 0.86);
+    text-align: center;
+}
+
+.live-status-inline-link {
+    border: 0;
+    background: transparent;
+    padding: 0 2px;
+    color: #93c5fd;
+    font-weight: 800;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
 .live-status-pill {
     display: inline-flex;
     align-items: center;

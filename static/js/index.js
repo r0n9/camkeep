@@ -2427,7 +2427,7 @@ function renderGrid() {
             <div id="cell-${i}" onclick="setActiveCell(${i})" ondblclick="toggleCellFullscreen(${i})" class="matrix-cell relative w-full h-full bg-gray-900 border transition-colors overflow-hidden group cursor-pointer ${activeCellClass} ${stateClass}">
                 <iframe id="live-iframe-${i}" class="${liveIframeClass}" allow="autoplay; fullscreen; microphone; camera"></iframe>
                 <div id="dplayer-${i}" class="w-full h-full hidden"></div>
-                <video id="native-player-${i}" class="w-full h-full object-contain hidden bg-black" playsinline controls></video>
+                <video id="native-player-${i}" class="w-full h-full object-contain hidden bg-black" muted autoplay playsinline webkit-playsinline="true" controls></video>
                 <img id="live-mjpeg-${i}" class="w-full h-full object-contain hidden bg-black" alt="实时画面">
                 <div id="live-status-${i}" class="live-status-overlay hidden" aria-live="polite"></div>
                 <div id="empty-state-${i}" class="matrix-empty-state absolute inset-0 flex flex-col items-center justify-center text-gray-700 pointer-events-none group-hover:text-gray-500 transition-colors">
@@ -3770,6 +3770,12 @@ if (typeof window !== 'undefined') {
     };
 }
 
+function isIOSWebView() {
+    const ua = navigator.userAgent || '';
+    const isIOS = /iPhone|iPad|iPod/i.test(ua);
+    return isIOS && isEmbeddedWebView();
+}
+
 function isEmbeddedWebView() {
     const ua = navigator.userAgent || '';
     if (/fnos|trim|fnnas|;\s*wv\)|\bWebView\b/i.test(ua)) return true;
@@ -3966,8 +3972,67 @@ function hideLiveStatusOverlay(index) {
     const el = getLiveStatusElement(index);
     if (!el) return;
     el.classList?.add('hidden');
-    el.classList?.remove('is-error', 'is-loading');
+    el.classList?.remove('is-error', 'is-loading', 'is-tap-to-play');
     el.innerHTML = '';
+}
+
+function showLiveTapToPlayOverlay(index, attemptId, effectiveMode) {
+    const state = livePlaybackStates[index];
+    if (!state || state.attemptId !== attemptId || state.connected || state.awaitingUserGesture) return;
+    state.awaitingUserGesture = true;
+    // 画面/会话已就绪只是等待用户手势，取消超时定时器避免误杀连接。
+    if (state.timeoutTimer) {
+        clearTimeout(state.timeoutTimer);
+        state.timeoutTimer = null;
+    }
+
+    const el = getLiveStatusElement(index);
+    if (!el) return;
+    const iosWebViewHint = isIOSWebView()
+        ? `<div class="live-status-hint">若 App 内强制全屏，可改用 <button type="button" class="live-status-inline-link" onclick="event.stopPropagation(); switchLiveMode(${index}, 'mjpeg', {ignoreOffline: true})">MJPEG</button> 窗口内预览</div>`
+        : '';
+    el.classList.remove('hidden', 'is-loading', 'is-error');
+    el.classList.add('is-tap-to-play');
+    el.innerHTML = `
+        <div class="live-status-tap-card" onclick="event.stopPropagation()">
+            <button type="button" class="live-status-btn live-status-btn--primary live-status-tap-btn" onclick="event.stopPropagation(); resumeLiveFromUserGesture(${index})">画面已就绪，点击播放</button>
+            ${iosWebViewHint}
+        </div>
+    `;
+}
+
+function resumeLiveFromUserGesture(index) {
+    const state = livePlaybackStates[index];
+    if (!state) return;
+    state.awaitingUserGesture = false;
+
+    const nativePlayer = document.getElementById(`native-player-${index}`);
+    const liveIframe = document.getElementById(`live-iframe-${index}`);
+    let targetVideo = null;
+    if (state.effectiveMode === 'hls' || state.effectiveMode === 'hls_ts') {
+        targetVideo = nativePlayer;
+    } else if (liveIframe) {
+        try {
+            targetVideo = liveIframe.contentDocument?.querySelector?.('video') || null;
+        } catch (e) {
+            targetVideo = null;
+        }
+    }
+
+    if (targetVideo) {
+        targetVideo.muted = true;
+        targetVideo.playsInline = true;
+        targetVideo.setAttribute?.('webkit-playsinline', 'true');
+        targetVideo.setAttribute?.('playsinline', '');
+        const p = targetVideo.play?.();
+        if (p && typeof p.then === 'function') {
+            p.then(() => markLiveAttemptConnected(index, state.attemptId)).catch(() => {});
+            return;
+        }
+        markLiveAttemptConnected(index, state.attemptId);
+        return;
+    }
+    hideLiveStatusOverlay(index);
 }
 
 function showLiveLoadingOverlay(index, effectiveMode, noticeText = '') {
@@ -4255,9 +4320,14 @@ function startLivePlayback(index, source, title, options = {}, basePath = '') {
         }
         showLiveLoadingOverlay(index, effectiveMode, options.fallbackNotice || '');
         nativePlayer.classList.remove('hidden');
+        nativePlayer.defaultMuted = true;
         nativePlayer.playsInline = true;
         nativePlayer.muted = true;
         nativePlayer.autoplay = true;
+        nativePlayer.setAttribute?.('muted', '');
+        nativePlayer.setAttribute?.('autoplay', '');
+        nativePlayer.setAttribute?.('playsinline', '');
+        nativePlayer.setAttribute?.('webkit-playsinline', 'true');
 
         const clearStall = () => {
             if (state.stallTimer) {
@@ -4265,8 +4335,14 @@ function startLivePlayback(index, source, title, options = {}, basePath = '') {
                 state.stallTimer = null;
             }
         };
+        const onMetadata = () => {
+            if (!state.connected && nativePlayer.paused) {
+                showLiveTapToPlayOverlay(index, attemptId, effectiveMode);
+            }
+        };
         const onReady = () => {
             clearStall();
+            state.awaitingUserGesture = false;
             markLiveAttemptConnected(index, attemptId);
         };
         const onStall = () => {
@@ -4285,6 +4361,7 @@ function startLivePlayback(index, source, title, options = {}, basePath = '') {
                 handleLiveAttemptFailure(index, attemptId, 'hls_error', detail);
             }
         };
+        nativePlayer.addEventListener('loadedmetadata', onMetadata);
         nativePlayer.addEventListener('loadeddata', onReady);
         nativePlayer.addEventListener('playing', onReady);
         nativePlayer.addEventListener('timeupdate', clearStall);
@@ -4293,6 +4370,7 @@ function startLivePlayback(index, source, title, options = {}, basePath = '') {
         nativePlayer.addEventListener('error', onError);
         state.cleanup = () => {
             clearStall();
+            nativePlayer.removeEventListener('loadedmetadata', onMetadata);
             nativePlayer.removeEventListener('loadeddata', onReady);
             nativePlayer.removeEventListener('playing', onReady);
             nativePlayer.removeEventListener('timeupdate', clearStall);
@@ -4301,7 +4379,14 @@ function startLivePlayback(index, source, title, options = {}, basePath = '') {
             nativePlayer.removeEventListener('error', onError);
         };
         nativePlayer.src = streamUrl;
-        nativePlayer.play().catch(() => {});
+        const playPromise = nativePlayer.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+            playPromise.catch(err => {
+                if (err && err.name === 'NotAllowedError') {
+                    showLiveTapToPlayOverlay(index, attemptId, effectiveMode);
+                }
+            });
+        }
         state.timeoutTimer = setTimeout(() => {
             handleLiveAttemptFailure(index, attemptId, 'timeout');
         }, LIVE_CONNECT_TIMEOUT_MS);
@@ -4369,9 +4454,17 @@ function inspectLiveIframeState(index, attemptId) {
     if (!videoStream) return;
 
     const video = videoStream.querySelector('video');
+    const modeText = String(videoStream.querySelector('.mode')?.innerText || '').trim().toLowerCase();
+    const statusText = String(videoStream.querySelector('.status')?.innerText || '').trim();
+    const elapsed = Date.now() - state.startedAt;
+
     if (video) {
         const hasPosterFrame = typeof video.poster === 'string' && video.poster.startsWith('data:image/');
-        if (video.readyState >= 2 || video.videoWidth > 0 || hasPosterFrame) {
+        if ((video.readyState >= 2 || video.videoWidth > 0) && !video.paused) {
+            markLiveAttemptConnected(index, attemptId);
+            return;
+        }
+        if (hasPosterFrame) {
             markLiveAttemptConnected(index, attemptId);
             return;
         }
@@ -4383,10 +4476,14 @@ function inspectLiveIframeState(index, attemptId) {
             handleLiveAttemptFailure(index, attemptId, kind, detail);
             return;
         }
+        // iOS WKWebView 经常拦截异步 play()，此时视频/模式已就绪但 paused=true；立即提示点击播放避免误超时。
+        const streamNegotiated = modeText !== '' && modeText !== 'loading' && modeText !== 'error';
+        if (video.paused && (video.readyState >= 1 || (streamNegotiated && elapsed >= 1500))) {
+            showLiveTapToPlayOverlay(index, attemptId, state.effectiveMode);
+            return;
+        }
     }
 
-    const modeText = String(videoStream.querySelector('.mode')?.innerText || '').trim().toLowerCase();
-    const statusText = String(videoStream.querySelector('.status')?.innerText || '').trim();
     if (modeText === 'error' && statusText) {
         if (isAudioCodecErrorText(statusText)) {
             handleLiveAttemptFailure(index, attemptId, 'audio_codec_error', statusText);
@@ -4402,7 +4499,6 @@ function inspectLiveIframeState(index, attemptId) {
         return;
     }
 
-    const elapsed = Date.now() - state.startedAt;
     if (elapsed >= LIVE_WS_FAIL_GRACE_MS && videoStream.ws && videoStream.ws.readyState === 3) {
         handleLiveAttemptFailure(index, attemptId, 'ws_error', 'WebSocket 已断开');
         return;
